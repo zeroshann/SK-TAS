@@ -40,14 +40,42 @@
 ---
 
 ## Technologies Used
-
-
+| Component | Technology/Tool |
+| --- | --- |
+| Programming Language | Java |
+| Frontend | 
 ---
 
 ## Team Members and Roles
 | Members | Roles |
 | --- | --- |
-| Carandang, Mary Yvonne C. | |
-| Carro, John Kristian Shine D. | |
-| Deblois, Brian | |
-| Dorado, John Leonard | |
+| Carandang, Mary Yvonne C. | Project Leader, Documentation |
+| Carro, John Kristian Shine D. | Main Programmer |
+| Deblois, Brian | Documentation |
+| Dorado, John Leonard | Frontend |
+
+---
+
+## OOP Concepts
+
+---
+
+## How To Use This rogram
+
+---
+
+## Sample Screenshot
+
+---
+
+## Known Limitations
+
+---
+
+## Future Improvements
+
+---
+
+## Project Contributors
+
+---

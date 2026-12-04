@@ -5,9 +5,12 @@ import com.skrrt.sktas.model.Expense;
 import com.skrrt.sktas.model.Project;
 import com.skrrt.sktas.repository.ExpenseRepository;
 import com.skrrt.sktas.repository.ProjectRepository;
+import com.skrrt.sktas.repository.ReceiptRepository;
 import com.skrrt.sktas.dto.ExpenseRequest;
 import com.skrrt.sktas.dto.ExpenseResponse;
 
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -21,16 +24,23 @@ public class ExpenseController {
 
     private final ExpenseRepository expenseRepository;
     private final ProjectRepository projectRepository;
+    private final ReceiptRepository receiptRepository;
 
-    public ExpenseController(ExpenseRepository expenseRepository,
-                             ProjectRepository projectRepository) {
+    // Constructor
+    public ExpenseController(
+            ExpenseRepository expenseRepository,
+            ProjectRepository projectRepository,
+            ReceiptRepository receiptRepository) {
+
         this.expenseRepository = expenseRepository;
         this.projectRepository = projectRepository;
+        this.receiptRepository = receiptRepository;
     }
 
     // READ - Retrieve all expenses
     @GetMapping
     public List<ExpenseResponse> getAllExpenses() {
+
         return expenseRepository.findAll()
                 .stream()
                 .map(this::toResponse)
@@ -39,7 +49,9 @@ public class ExpenseController {
 
     // READ - Retrieve an individual expense
     @GetMapping("/{id}")
-    public ExpenseResponse getExpenseById(@PathVariable Long id) {
+    public ExpenseResponse getExpenseById(
+            @PathVariable Long id) {
+
         return toResponse(findExpense(id));
     }
 
@@ -50,7 +62,8 @@ public class ExpenseController {
 
         findProject(projectId);
 
-        return expenseRepository.findByProject_ProjectId(projectId)
+        return expenseRepository
+                .findByProject_ProjectId(projectId)
                 .stream()
                 .map(this::toResponse)
                 .toList();
@@ -59,12 +72,16 @@ public class ExpenseController {
     // CREATE - Add an expense
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public ExpenseResponse createExpense(
             @RequestBody ExpenseRequest request) {
 
         validateExpense(request);
 
-        Project project = findProject(request.projectId());
+        Project project = findProjectForUpdate(
+                request.projectId());
+
+        validateBudget(project, request.amount(), null);
 
         Expense expense = new Expense(
                 project,
@@ -79,15 +96,52 @@ public class ExpenseController {
 
     // UPDATE - Modify an expense
     @PutMapping("/{id}")
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public ExpenseResponse updateExpense(
             @PathVariable Long id,
             @RequestBody ExpenseRequest request) {
 
-        Expense expense = findExpense(id);
-
         validateExpense(request);
 
-        Project project = findProject(request.projectId());
+        Expense expense = findExpenseForUpdate(id);
+
+        // Protect expenses with supporting receipts
+        if (receiptRepository.existsByExpenseId(id)) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Cannot modify an expense with attached receipts"
+            );
+        }
+
+        Long sourceProjectId =
+                expense.getProject().getProjectId();
+
+        Long destinationProjectId =
+                request.projectId();
+
+        Project project;
+
+        // Lock projects in ascending ID order
+        if (sourceProjectId.compareTo(destinationProjectId) < 0) {
+
+            findProjectForUpdate(sourceProjectId);
+
+            project = findProjectForUpdate(
+                    destinationProjectId);
+
+        } else {
+
+            project = findProjectForUpdate(
+                    destinationProjectId);
+
+            if (!sourceProjectId.equals(destinationProjectId)) {
+
+                findProjectForUpdate(sourceProjectId);
+            }
+        }
+
+        validateBudget(project, request.amount(), expense);
 
         expense.setProject(project);
         expense.setExpenseName(request.expenseName());
@@ -101,22 +155,60 @@ public class ExpenseController {
     // DELETE - Remove an expense
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void deleteExpense(@PathVariable Long id) {
-        expenseRepository.delete(findExpense(id));
+
+        Expense expense = findExpenseForUpdate(id);
+
+        // Preserve expenses with supporting receipts
+        if (receiptRepository.existsByExpenseId(id)) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Cannot delete an expense with attached receipts"
+            );
+        }
+
+        findProjectForUpdate(
+                expense.getProject().getProjectId());
+
+        expenseRepository.delete(expense);
     }
 
-    // Helper method - Find an expense
+    // Helper - Find an expense
     private Expense findExpense(Long id) {
+
         return expenseRepository.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.NOT_FOUND, "Expense not found"));
+                        HttpStatus.NOT_FOUND,
+                        "Expense not found"));
     }
 
-    // Helper method - Find a project
+    // Helper - Find a project
     private Project findProject(Long id) {
+
         return projectRepository.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.NOT_FOUND, "Project not found"));
+                        HttpStatus.NOT_FOUND,
+                        "Project not found"));
+    }
+
+    // Helper - Find and lock a project
+    private Project findProjectForUpdate(Long id) {
+
+        return projectRepository.findByIdForUpdate(id)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "Project not found"));
+    }
+
+    // Helper - Find and lock an expense
+    private Expense findExpenseForUpdate(Long id) {
+
+        return expenseRepository.findByIdForUpdate(id)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "Expense not found"));
     }
 
     // Validate expense information
@@ -140,8 +232,40 @@ public class ExpenseController {
         }
     }
 
+    // Validate available project budget
+    private void validateBudget(
+            Project project,
+            BigDecimal requestedAmount,
+            Expense existingExpense) {
+
+        BigDecimal totalExpenses =
+                expenseRepository.getTotalExpensesByProjectId(
+                        project.getProjectId());
+
+        // Prevent double-counting during updates
+        if (existingExpense != null &&
+                existingExpense.getProject().getProjectId()
+                        .equals(project.getProjectId())) {
+
+            totalExpenses = totalExpenses.subtract(
+                    existingExpense.getAmount());
+        }
+
+        BigDecimal projectedExpenses =
+                totalExpenses.add(requestedAmount);
+
+        if (projectedExpenses.compareTo(
+                project.getAllocatedBudget()) > 0) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Expense exceeds the approved project budget");
+        }
+    }
+
     // Convert entity into response DTO
     private ExpenseResponse toResponse(Expense expense) {
+
         return new ExpenseResponse(
                 expense.getExpenseId(),
                 expense.getProject().getProjectId(),
